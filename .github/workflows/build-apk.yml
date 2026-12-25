@@ -1,469 +1,201 @@
-
-name: Build Aobazaka Android Diagnostic APK
+name: Diagnose Aobazaka Source ZIP
 
 on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
+workflow_dispatch:
+push:
+branches:
+- main
 
 permissions:
-  contents: read
+contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+diagnose:
+runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
+  - name: Set up Python
+    uses: actions/setup-python@v5
+    with:
+      python-version: "3.12"
 
-      - name: Install Android SDK
-        shell: bash
-        run: |
-          set -e
-          SDK="$ANDROID_HOME"
-          SM=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)
-          if [ -z "$SM" ]; then
-            echo "sdkmanager not found"
-            exit 1
-          fi
-          yes | "$SM" --licenses || true
-          "$SM" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+  - name: Inspect original ZIP and source code
+    shell: bash
+    run: |
+      set -e
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
+      ZIP="aobazaka-world-apk-build.zip"
 
-      - name: Generate diagnostic Android project
-        shell: bash
-        run: |
-          set -e
+      if [ ! -f "$ZIP" ]; then
+        echo "ERROR: Original ZIP not found!"
+        exit 1
+      fi
 
-          mkdir -p android/app/src/main/java/com/aobazaka/world
+      mkdir -p diagnostic
 
-          cat > android/settings.gradle <<'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "AobazakaWorld"
-          include(":app")
-          EOF
+      echo "Checking ZIP integrity..."
+      unzip -t "$ZIP"
 
-          cat > android/build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application' version '8.7.3' apply false
-          }
-          EOF
+      echo "Extracting original source..."
+      python - <<'PY'
+      import zipfile
+      import os
 
-          cat > android/gradle.properties <<'EOF'
-          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          EOF
+      with zipfile.ZipFile("aobazaka-world-apk-build.zip") as z:
+          z.extractall("diagnostic/source")
 
-          cat > android/app/build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application'
-          }
+      print("ZIP extraction completed.")
+      print("Total files:", sum(
+          len(files) for _, _, files in os.walk("diagnostic/source")
+      ))
+      PY
 
-          android {
-              namespace 'com.aobazaka.world'
-              compileSdk 35
+      echo "Analyzing JavaScript and HTML..."
+      python - <<'PY'
+      import os
+      import re
 
-              defaultConfig {
-                  applicationId 'com.aobazaka.world'
-                  minSdk 23
-                  targetSdk 35
-                  versionCode 5
-                  versionName '1.4-diagnostic'
-              }
+      root = "diagnostic/source"
+      report = []
 
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-          EOF
+      report.append("=== AOBAZAKA SOURCE DIAGNOSTIC ===\n")
 
-          cat > android/app/src/main/AndroidManifest.xml <<'EOF'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+      keywords = [
+          "ArrayBuffer",
+          "arrayBuffer",
+          "Float32Array",
+          "Uint8Array",
+          "DataView",
+          "texImage2D",
+          "generateMipmap",
+          "MAX_TEXTURE_SIZE",
+          "WebGLRenderer",
+          "setPixelRatio",
+          "new ArrayBuffer"
+      ]
 
-              <uses-permission android:name="android.permission.INTERNET"/>
+      files = []
 
-              <application
-                  android:allowBackup="false"
-                  android:label="青葉坂诊断版"
-                  android:usesCleartextTraffic="false"
-                  android:hardwareAccelerated="true"
-                  android:theme="@android:style/Theme.Material.NoActionBar">
+      for base, dirs, names in os.walk(root):
+          dirs[:] = [
+              d for d in dirs
+              if d not in ["node_modules", ".git", "dist-cache"]
+          ]
 
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:hardwareAccelerated="true"
-                      android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:screenOrientation="sensor">
+          for name in names:
+              path = os.path.join(base, name)
 
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
-                      </intent-filter>
+              if name.endswith((
+                  ".html", ".js", ".mjs", ".json"
+              )):
+                  files.append(path)
 
-                  </activity>
-              </application>
-          </manifest>
-          EOF
+      report.append(f"Source files found: {len(files)}\n")
 
-          cat > android/app/src/main/java/com/aobazaka/world/MainActivity.java <<'EOF'
-          package com.aobazaka.world;
+      for path in files:
+          size = os.path.getsize(path)
+          report.append(f"FILE: {path} ({size} bytes)")
 
-          import android.app.Activity;
-          import android.os.Bundle;
-          import android.os.Build;
-          import android.graphics.Color;
-          import android.graphics.Typeface;
-          import android.graphics.Rect;
-          import android.util.Log;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.view.WindowManager;
-          import android.widget.FrameLayout;
-          import android.widget.TextView;
-          import android.webkit.WebView;
-          import android.webkit.WebSettings;
-          import android.webkit.WebViewClient;
-          import android.webkit.WebChromeClient;
-          import android.webkit.ConsoleMessage;
-          import android.webkit.WebResourceRequest;
-          import android.webkit.WebResourceError;
-          import android.webkit.WebResourceResponse;
-          import android.webkit.RenderProcessGoneDetail;
-          import java.util.Locale;
+      report.append("\n=== HTML ENTRY FILES ===")
 
-          public class MainActivity extends Activity {
+      for path in files:
+          if os.path.basename(path).lower() in [
+              "index.html", "main.html"
+          ]:
+              report.append("\nENTRY: " + path)
 
-              private static final String TAG = "AOBazakaDiagnostic";
+              with open(path, encoding="utf-8", errors="replace") as f:
+                  lines = f.readlines()
 
-              private static final String URL =
-                  "https://subtlemaple.github.io/aobazaka-world/";
+              report.append(
+                  f"Total lines: {len(lines)}"
+              )
 
-              private WebView webView;
-              private TextView diagnostic;
-              private StringBuilder logs = new StringBuilder();
-              private int progress = 0;
+              if len(lines) >= 4993:
+                  report.append(
+                      "\n=== ORIGINAL ERROR LINE 4993 ==="
+                  )
 
-              private int dp(float value) {
-                  return (int)(value * getResources()
-                      .getDisplayMetrics().density + 0.5f);
-              }
+                  start = max(0, 4993 - 16)
+                  end = min(len(lines), 4993 + 15)
 
-              private void addLog(String message) {
-                  Log.i(TAG, message);
-
-                  runOnUiThread(() -> {
-                      logs.append(message).append("\n");
-
-                      if (logs.length() > 10000) {
-                          logs.delete(0, logs.length() - 8000);
-                      }
-
-                      if (diagnostic != null) {
-                          diagnostic.setText(logs.toString());
-                      }
-                  });
-              }
-
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-
-                  getWindow().setFlags(
-                      WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                      WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-                  );
-
-                  WebView.setWebContentsDebuggingEnabled(true);
-
-                  FrameLayout root = new FrameLayout(this);
-
-                  webView = new WebView(this);
-                  webView.setBackgroundColor(Color.rgb(16, 27, 44));
-                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-
-                  WebSettings settings = webView.getSettings();
-
-                  settings.setJavaScriptEnabled(true);
-                  settings.setDomStorageEnabled(true);
-                  settings.setDatabaseEnabled(true);
-                  settings.setLoadsImagesAutomatically(true);
-                  settings.setBlockNetworkImage(false);
-                  settings.setMediaPlaybackRequiresUserGesture(false);
-                  settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-                  settings.setSupportZoom(false);
-                  settings.setBuiltInZoomControls(false);
-                  settings.setDisplayZoomControls(false);
-
-                  if (Build.VERSION.SDK_INT >= 21) {
-                      settings.setMixedContentMode(
-                          WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                      );
-                  }
-
-                  root.addView(
-                      webView,
-                      new FrameLayout.LayoutParams(
-                          FrameLayout.LayoutParams.MATCH_PARENT,
-                          FrameLayout.LayoutParams.MATCH_PARENT
+                  for i in range(start, end):
+                      report.append(
+                          f"{i+1}: {lines[i].rstrip()}"
                       )
-                  );
 
-                  diagnostic = new TextView(this);
-                  diagnostic.setTextColor(Color.WHITE);
-                  diagnostic.setTextSize(11);
-                  diagnostic.setTypeface(Typeface.MONOSPACE);
-                  diagnostic.setPadding(
-                      dp(10), dp(8), dp(10), dp(8)
-                  );
-                  diagnostic.setBackgroundColor(0xDD101820);
-                  diagnostic.setTextIsSelectable(true);
-                  diagnostic.setGravity(Gravity.TOP);
-                  diagnostic.setMaxLines(16);
+      report.append("\n=== MEMORY RELATED CODE ===")
 
-                  FrameLayout.LayoutParams panelParams =
-                      new FrameLayout.LayoutParams(
-                          FrameLayout.LayoutParams.MATCH_PARENT,
-                          dp(245),
-                          Gravity.TOP
-                      );
+      for path in files:
+          try:
+              with open(
+                  path, encoding="utf-8", errors="replace"
+              ) as f:
+                  lines = f.readlines()
 
-                  panelParams.setMargins(
-                      dp(5), dp(5), dp(5), 0
-                  );
+              matches = []
 
-                  root.addView(diagnostic, panelParams);
+              for i, line in enumerate(lines):
+                  if any(k in line for k in keywords):
+                      matches.append((i, line.rstrip()))
 
-                  setContentView(root);
+              if matches:
+                  report.append("\nFILE: " + path)
 
-                  addLog("=== AOBAZAKA DIAGNOSTIC ===");
-                  addLog("Device: " + Build.MANUFACTURER
-                      + " " + Build.MODEL);
-                  addLog("Android: " + Build.VERSION.RELEASE);
-                  addLog("SDK: " + Build.VERSION.SDK_INT);
-                  addLog("Hardware acceleration: enabled");
+                  for i, line in matches[:35]:
+                      report.append(
+                          f"{i+1}: {line[:350]}"
+                      )
 
-                  if (Build.VERSION.SDK_INT >= 26) {
-                      android.content.pm.PackageInfo info =
-                          WebView.getCurrentWebViewPackage();
+                  if len(matches) > 35:
+                      report.append(
+                          f"... {len(matches)-35} more matches"
+                      )
 
-                      if (info != null) {
-                          addLog("WebView package: " + info.packageName);
-                          addLog("WebView version: " + info.versionName);
-                      } else {
-                          addLog("WebView package: UNKNOWN");
-                      }
-                  } else {
-                      addLog("WebView version: API unavailable");
-                  }
+          except Exception as e:
+              report.append(
+                  f"READ ERROR: {path}: {e}"
+              )
 
-                  addLog("Opening original website...");
-                  addLog(URL);
+      report.append("\n=== LARGE FILES ===")
 
-                  webView.setWebViewClient(new WebViewClient() {
+      large = []
 
-                      @Override
-                      public void onPageStarted(
-                          WebView view,
-                          String url,
-                          android.graphics.Bitmap favicon
-                      ) {
-                          addLog("PAGE START: " + url);
-                      }
+      for base, dirs, names in os.walk(root):
+          for name in names:
+              path = os.path.join(base, name)
+              size = os.path.getsize(path)
 
-                      @Override
-                      public void onPageFinished(
-                          WebView view,
-                          String url
-                      ) {
-                          addLog("PAGE FINISHED: " + url);
-                          runWebGLTest();
-                      }
+              if size > 1024 * 1024:
+                  large.append((size, path))
 
-                      @Override
-                      public void onReceivedError(
-                          WebView view,
-                          WebResourceRequest request,
-                          WebResourceError error
-                      ) {
-                          super.onReceivedError(view, request, error);
+      for size, path in sorted(large, reverse=True)[:50]:
+          report.append(
+              f"{size / 1024 / 1024:.2f} MB: {path}"
+          )
 
-                          addLog("RESOURCE ERROR:");
-                          addLog(request.getUrl().toString());
-                          addLog("CODE: " + error.getErrorCode());
-                          addLog("DETAIL: " +
-                              error.getDescription());
-                      }
+      report.append("\n=== DIAGNOSTIC COMPLETE ===")
 
-                      @Override
-                      public void onReceivedHttpError(
-                          WebView view,
-                          WebResourceRequest request,
-                          WebResourceResponse response
-                      ) {
-                          super.onReceivedHttpError(
-                              view, request, response
-                          );
+      os.makedirs("diagnostic", exist_ok=True)
 
-                          addLog("HTTP ERROR: " +
-                              response.getStatusCode());
-                          addLog(request.getUrl().toString());
-                      }
+      with open(
+          "diagnostic/REPORT.txt",
+          "w",
+          encoding="utf-8"
+      ) as f:
+          f.write("\n".join(report))
 
-                      @Override
-                      public boolean onRenderProcessGone(
-                          WebView view,
-                          RenderProcessGoneDetail detail
-                      ) {
-                          addLog("FATAL: WEBVIEW RENDERER CRASHED");
-                          addLog("Did crash: " + detail.didCrash());
-                          addLog("Priority: " +
-                              detail.rendererPriorityAtExit());
-                          return true;
-                      }
-                  });
+      print("\n".join(report))
+      PY
 
-                  webView.setWebChromeClient(new WebChromeClient() {
-
-                      @Override
-                      public void onProgressChanged(
-                          WebView view,
-                          int newProgress
-                      ) {
-                          progress = newProgress;
-                          addLog("Loading progress: " + progress + "%");
-                      }
-
-                      @Override
-                      public boolean onConsoleMessage(
-                          ConsoleMessage message
-                      ) {
-                          String level =
-                              message.messageLevel().toString();
-
-                          addLog("JS [" + level + "]: " +
-                              message.message());
-
-                          addLog("SOURCE: " +
-                              message.sourceId() +
-                              ":" + message.lineNumber());
-
-                          return true;
-                      }
-
-                      @Override
-                      public void onReceivedTitle(
-                          WebView view,
-                          String title
-                      ) {
-                          addLog("PAGE TITLE: " + title);
-                      }
-                  });
-
-                  webView.loadUrl(URL);
-              }
-
-              private void runWebGLTest() {
-                  String js =
-                      "(function() {" +
-                      "try {" +
-                      "var c=document.createElement('canvas');" +
-                      "var g=c.getContext('webgl2');" +
-                      "if(!g) return JSON.stringify({" +
-                      "webgl2:false,error:'getContext returned null'});" +
-                      "var ext=g.getExtension('WEBGL_debug_renderer_info');" +
-                      "var vendor=ext?g.getParameter(ext.UNMASKED_VENDOR_WEBGL):'hidden';" +
-                      "var renderer=ext?g.getParameter(ext.UNMASKED_RENDERER_WEBGL):'hidden';" +
-                      "var version=g.getParameter(g.VERSION);" +
-                      "var maxTexture=g.getParameter(g.MAX_TEXTURE_SIZE);" +
-                      "var result={" +
-                      "webgl2:true," +
-                      "version:version," +
-                      "vendor:vendor," +
-                      "renderer:renderer," +
-                      "maxTexture:maxTexture" +
-                      "};" +
-                      "var lose=g.getExtension('WEBGL_lose_context');" +
-                      "if(lose) lose.loseContext();" +
-                      "return JSON.stringify(result);" +
-                      "} catch(e) {" +
-                      "return JSON.stringify({" +
-                      "webgl2:false,error:String(e)});" +
-                      "}" +
-                      "})()";
-
-                  webView.evaluateJavascript(js, result -> {
-                      addLog("=== WEBGL 2 TEST ===");
-                      addLog("RESULT: " + result);
-                      addLog("=== DIAGNOSTIC READY ===");
-                  });
-              }
-
-              @Override
-              public void onBackPressed() {
-                  if (webView != null && webView.canGoBack()) {
-                      webView.goBack();
-                  } else {
-                      super.onBackPressed();
-                  }
-              }
-
-              @Override
-              protected void onDestroy() {
-                  if (webView != null) {
-                      webView.stopLoading();
-                      webView.destroy();
-                      webView = null;
-                  }
-                  super.onDestroy();
-              }
-          }
-          EOF
-
-          echo "Diagnostic Android project generated."
-
-      - name: Build APK
-        working-directory: android
-        run: gradle --no-daemon assembleDebug
-
-      - name: Verify APK
-        shell: bash
-        run: |
-          set -e
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          ls -lh "$APK"
-
-      - name: Upload diagnostic APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Aobazaka-Huawei-Diagnostic-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 30
+  - name: Upload diagnostic report
+    if: always()
+    uses: actions/upload-artifact@v4
+    with:
+      name: Aobazaka-Source-Diagnostic
+      path: diagnostic/REPORT.txt
+      if-no-files-found: warn
+      retention-days: 30
