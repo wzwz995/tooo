@@ -1,48 +1,111 @@
 name: Aobazaka Source Analysis
 
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   diagnose:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract original ZIP
+      - name: Check and extract original ZIP
+        shell: bash
         run: |
           set -e
-          mkdir -p extracted
-          unzip -q aobazaka-world-apk-build.zip -d extracted
-          echo "Source extraction successful"
 
-      - name: Analyze source code
+          ZIP="aobazaka-world-apk-build.zip"
+
+          if [ ! -f "$ZIP" ]; then
+            echo "ERROR: Original ZIP not found!"
+            exit 1
+          fi
+
+          echo "Original ZIP found:"
+          ls -lh "$ZIP"
+
+          unzip -t "$ZIP"
+
+          mkdir -p extracted
+
+          python -m zipfile -e "$ZIP" extracted
+
+          echo "Extraction completed."
+
+      - name: Analyze source and create short report
         shell: bash
         run: |
           python - <<'PY'
           import os
+          import re
 
           root = "extracted"
           report = []
 
-          report.append("=== AOBAZAKA SOURCE ANALYSIS ===")
+          report.append("=== AOBAZAKA SHORT DIAGNOSTIC REPORT ===")
+          report.append("")
 
-          files = []
+          all_files = []
 
           for base, dirs, names in os.walk(root):
               dirs[:] = [
                   d for d in dirs
-                  if d not in ("node_modules", ".git")
+                  if d not in ("node_modules", ".git", "__MACOSX")
               ]
 
               for name in names:
                   path = os.path.join(base, name)
+                  if os.path.isfile(path):
+                      all_files.append(path)
 
-                  if name.endswith((".html", ".js", ".mjs")):
-                      files.append(path)
+          report.append("TOTAL FILES: " + str(len(all_files)))
+          report.append("")
 
-          report.append("Source files: " + str(len(files)))
+          source_files = [
+              p for p in all_files
+              if p.lower().endswith(
+                  (".html", ".js", ".mjs", ".ts", ".json")
+              )
+          ]
+
+          report.append("=== SOURCE FILES ===")
+
+          for path in source_files[:35]:
+              size = os.path.getsize(path)
+              report.append(
+                  f"{size / 1024:.1f} KB | {path}"
+              )
+
+          report.append("")
+          report.append("=== LARGE ASSETS ===")
+
+          large_files = sorted(
+              [
+                  (os.path.getsize(p), p)
+                  for p in all_files
+                  if os.path.getsize(p) >= 2 * 1024 * 1024
+              ],
+              reverse=True
+          )
+
+          if not large_files:
+              report.append("No assets larger than 2 MB.")
+
+          for size, path in large_files[:25]:
+              report.append(
+                  f"{size / 1048576:.2f} MB | {path}"
+              )
+
+          report.append("")
+          report.append("=== MEMORY RELATED CODE ===")
 
           keywords = [
               "ArrayBuffer",
@@ -52,61 +115,115 @@ jobs:
               "texImage2D",
               "generateMipmap",
               "WebGLRenderer",
-              "setPixelRatio"
+              "setPixelRatio",
+              "maxTextureSize",
+              "glTF",
+              "GLTFLoader"
           ]
 
-          for path in files:
-              size = os.path.getsize(path)
-              report.append(f"\nFILE: {path} ({size} bytes)")
+          hits = 0
 
+          for path in source_files:
               try:
                   with open(
-                      path, encoding="utf-8", errors="replace"
+                      path,
+                      "r",
+                      encoding="utf-8",
+                      errors="replace"
                   ) as f:
                       lines = f.readlines()
-              except Exception as e:
-                  report.append("READ ERROR: " + str(e))
+              except Exception:
+                  continue
+
+              for number, line in enumerate(lines, 1):
+                  found = [
+                      key for key in keywords
+                      if key.lower() in line.lower()
+                  ]
+
+                  if not found:
+                      continue
+
+                  clean = line.strip()
+
+                  if len(clean) > 260:
+                      clean = clean[:260] + " ..."
+
+                  report.append(
+                      f"{path}:{number} [{','.join(found)}]"
+                  )
+                  report.append(clean)
+
+                  hits += 1
+
+                  if hits >= 35:
+                      break
+
+              if hits >= 35:
+                  break
+
+          if hits == 0:
+              report.append("No matching source code found.")
+
+          report.append("")
+          report.append("=== SOURCE LINE 4993 CHECK ===")
+
+          found_line = False
+
+          for path in source_files:
+              try:
+                  with open(
+                      path,
+                      "r",
+                      encoding="utf-8",
+                      errors="replace"
+                  ) as f:
+                      lines = f.readlines()
+              except Exception:
                   continue
 
               if len(lines) >= 4993:
-                  report.append("=== LINE 4993 ===")
+                  found_line = True
+                  report.append("FILE: " + path)
 
-                  for i in range(4982, min(5005, len(lines))):
+                  for i in range(4989, min(4997, len(lines))):
+                      line = lines[i].strip()
+
+                      if len(line) > 260:
+                          line = line[:260] + " ..."
+
                       report.append(
-                          f"{i+1}: {lines[i].rstrip()}"
+                          f"LINE {i+1}: {line}"
                       )
 
-              for i, line in enumerate(lines):
-                  if any(k in line for k in keywords):
-                      report.append(
-                          f"CODE {i+1}: {line.rstrip()[:250]}"
-                      )
+                  break
 
-          report.append("\n=== LARGE ASSETS ===")
+          if not found_line:
+              report.append(
+                  "No source file has 4993 separate lines. "
+                  "The browser error may refer to bundled or inline code."
+              )
 
-          for base, dirs, names in os.walk(root):
-              for name in names:
-                  path = os.path.join(base, name)
-                  size = os.path.getsize(path)
-
-                  if size >= 1024 * 1024:
-                      report.append(
-                          f"{size / 1048576:.2f} MB: {path}"
-                      )
+          report.append("")
+          report.append("=== END OF REPORT ===")
 
           os.makedirs("diagnostic", exist_ok=True)
 
-          with open(
-              "diagnostic/REPORT.txt", "w", encoding="utf-8"
-          ) as f:
-              f.write("\n".join(report))
+          output = "\n".join(report)
 
-          print("\n".join(report))
+          with open(
+              "diagnostic/SHORT_REPORT.txt",
+              "w",
+              encoding="utf-8"
+          ) as f:
+              f.write(output)
+
+          print(output)
           PY
 
-      - name: Upload diagnostic report
+      - name: Upload short diagnostic report
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-Source-Report
-          path: diagnostic/REPORT.txt
+          name: Aobazaka-Short-Report
+          path: diagnostic/SHORT_REPORT.txt
           retention-days: 30
