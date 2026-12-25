@@ -1,33 +1,112 @@
-name: Aobazaka ZIP Test
+name: Aobazaka Source Analysis
 
 on: [push, workflow_dispatch]
 
 jobs:
-  test:
+  diagnose:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check ZIP
-        shell: bash
-        run: |
-          set -e
-          echo "Checking original ZIP"
-          ls -lh
-          test -f "aobazaka-world-apk-build.zip"
-          unzip -t "aobazaka-world-apk-build.zip"
-
-      - name: Extract ZIP
-        shell: bash
+      - name: Extract original ZIP
         run: |
           set -e
           mkdir -p extracted
-          python -m zipfile -e aobazaka-world-apk-build.zip extracted
-          echo "ZIP extraction successful"
+          unzip -q aobazaka-world-apk-build.zip -d extracted
+          echo "Source extraction successful"
 
-      - name: List source files
+      - name: Analyze source code
         shell: bash
         run: |
-          find extracted -type f | head -100
+          python - <<'PY'
+          import os
+
+          root = "extracted"
+          report = []
+
+          report.append("=== AOBAZAKA SOURCE ANALYSIS ===")
+
+          files = []
+
+          for base, dirs, names in os.walk(root):
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in ("node_modules", ".git")
+              ]
+
+              for name in names:
+                  path = os.path.join(base, name)
+
+                  if name.endswith((".html", ".js", ".mjs")):
+                      files.append(path)
+
+          report.append("Source files: " + str(len(files)))
+
+          keywords = [
+              "ArrayBuffer",
+              "Float32Array",
+              "Uint8Array",
+              "DataView",
+              "texImage2D",
+              "generateMipmap",
+              "WebGLRenderer",
+              "setPixelRatio"
+          ]
+
+          for path in files:
+              size = os.path.getsize(path)
+              report.append(f"\nFILE: {path} ({size} bytes)")
+
+              try:
+                  with open(
+                      path, encoding="utf-8", errors="replace"
+                  ) as f:
+                      lines = f.readlines()
+              except Exception as e:
+                  report.append("READ ERROR: " + str(e))
+                  continue
+
+              if len(lines) >= 4993:
+                  report.append("=== LINE 4993 ===")
+
+                  for i in range(4982, min(5005, len(lines))):
+                      report.append(
+                          f"{i+1}: {lines[i].rstrip()}"
+                      )
+
+              for i, line in enumerate(lines):
+                  if any(k in line for k in keywords):
+                      report.append(
+                          f"CODE {i+1}: {line.rstrip()[:250]}"
+                      )
+
+          report.append("\n=== LARGE ASSETS ===")
+
+          for base, dirs, names in os.walk(root):
+              for name in names:
+                  path = os.path.join(base, name)
+                  size = os.path.getsize(path)
+
+                  if size >= 1024 * 1024:
+                      report.append(
+                          f"{size / 1048576:.2f} MB: {path}"
+                      )
+
+          os.makedirs("diagnostic", exist_ok=True)
+
+          with open(
+              "diagnostic/REPORT.txt", "w", encoding="utf-8"
+          ) as f:
+              f.write("\n".join(report))
+
+          print("\n".join(report))
+          PY
+
+      - name: Upload diagnostic report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aobazaka-Source-Report
+          path: diagnostic/REPORT.txt
+          retention-days: 30
