@@ -1,0 +1,89 @@
+
+name: Inspect Aobazaka 3D Source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find and extract source ZIP
+        shell: bash
+        run: |
+          set -e
+          ZIP_FILE="aobazaka-world-apk-build.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: ZIP file not found: $ZIP_FILE"
+            echo "Files in repository:"
+            find . -maxdepth 3 -type f | head -100
+            exit 1
+          fi
+
+          mkdir -p source
+          unzip -q "$ZIP_FILE" -d source
+
+          echo "ZIP extraction completed."
+          find source -type f | head -100
+
+      - name: Inspect important source files
+        shell: bash
+        run: |
+          set -e
+
+          mkdir -p report
+
+          find source -type f \( \
+            -path "*/src/model.js" -o \
+            -path "*/src/render/pipeline.js" -o \
+            -path "*/src/kit.js" \
+          \) > report/file-list.txt
+
+          echo "=== FOUND SOURCE FILES ===" > report/inspection.txt
+          cat report/file-list.txt >> report/inspection.txt
+
+          while IFS= read -r FILE; do
+            [ -f "$FILE" ] || continue
+
+            echo "" >> report/inspection.txt
+            echo "========================================" >> report/inspection.txt
+            echo "FILE: $FILE" >> report/inspection.txt
+            echo "========================================" >> report/inspection.txt
+
+            cat "$FILE" >> report/inspection.txt
+
+            echo "" >> report/inspection.txt
+          done < report/file-list.txt
+
+          echo "=== MEMORY AND TEXTURE REFERENCES ===" > report/memory-search.txt
+
+          grep -RniE \
+            'ArrayBuffer|DataTexture|CanvasTexture|TextureLoader|ImageBitmap|createImageBitmap|new Uint8Array|new Float32Array|new Uint16Array|anisotropy|WebGLRenderer|preserveDrawingBuffer|antialias|powerPreference' \
+            source --include='*.js' \
+            >> report/memory-search.txt || true
+
+          echo "=== FILE SIZES ===" > report/file-sizes.txt
+          du -ah source | sort -h | tail -80 >> report/file-sizes.txt
+
+          echo "Inspection completed."
+
+          echo "=== FOUND FILES ==="
+          cat report/file-list.txt
+
+          echo "=== MEMORY SEARCH ==="
+          head -100 report/memory-search.txt
+
+      - name: Upload inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aobazaka-Source-Inspection
+          path: report/
+          if-no-files-found: error
