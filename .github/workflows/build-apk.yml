@@ -1,5 +1,5 @@
 
-name: Build Aobazaka Android APK
+name: Build Aobazaka Android Diagnostic APK
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Set up Java 17
@@ -28,35 +28,21 @@ jobs:
         shell: bash
         run: |
           set -e
-
-          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          export ANDROID_SDK_ROOT="$ANDROID_HOME"
-
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
-
-          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
-            -type f -name sdkmanager | sort -V | tail -n 1)
-
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager not found"
+          SDK="$ANDROID_HOME"
+          SM=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort -V | tail -1)
+          if [ -z "$SM" ]; then
+            echo "sdkmanager not found"
             exit 1
           fi
-
-          yes | "$SDKMANAGER" --licenses || true
-
-          "$SDKMANAGER" "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          yes | "$SM" --licenses || true
+          "$SM" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
+          gradle-version: "8.9"
 
-      - name: Generate Aobazaka Android project
+      - name: Generate diagnostic Android project
         shell: bash
         run: |
           set -e
@@ -71,7 +57,6 @@ jobs:
                   gradlePluginPortal()
               }
           }
-
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -79,7 +64,6 @@ jobs:
                   mavenCentral()
               }
           }
-
           rootProject.name = "AobazakaWorld"
           include(":app")
           EOF
@@ -108,8 +92,8 @@ jobs:
                   applicationId 'com.aobazaka.world'
                   minSdk 23
                   targetSdk 35
-                  versionCode 4
-                  versionName '1.3'
+                  versionCode 5
+                  versionName '1.4-diagnostic'
               }
 
               compileOptions {
@@ -122,11 +106,11 @@ jobs:
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.INTERNET"/>
 
               <application
                   android:allowBackup="false"
-                  android:label="青葉坂"
+                  android:label="青葉坂诊断版"
                   android:usesCleartextTraffic="false"
                   android:hardwareAccelerated="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
@@ -139,8 +123,8 @@ jobs:
                       android:screenOrientation="sensor">
 
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
 
                   </activity>
@@ -154,73 +138,153 @@ jobs:
           import android.app.Activity;
           import android.os.Bundle;
           import android.os.Build;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.Rect;
           import android.util.Log;
+          import android.view.Gravity;
           import android.view.View;
-          import android.webkit.WebChromeClient;
+          import android.view.WindowManager;
+          import android.widget.FrameLayout;
+          import android.widget.TextView;
           import android.webkit.WebView;
-          import android.webkit.WebViewClient;
           import android.webkit.WebSettings;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebChromeClient;
           import android.webkit.ConsoleMessage;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebResourceError;
           import android.webkit.WebResourceResponse;
+          import android.webkit.RenderProcessGoneDetail;
+          import java.util.Locale;
 
           public class MainActivity extends Activity {
 
-              private static final String TAG = "AobazakaWeb";
+              private static final String TAG = "AOBazakaDiagnostic";
 
-              private static final String START_URL =
+              private static final String URL =
                   "https://subtlemaple.github.io/aobazaka-world/";
 
               private WebView webView;
+              private TextView diagnostic;
+              private StringBuilder logs = new StringBuilder();
+              private int progress = 0;
+
+              private int dp(float value) {
+                  return (int)(value * getResources()
+                      .getDisplayMetrics().density + 0.5f);
+              }
+
+              private void addLog(String message) {
+                  Log.i(TAG, message);
+
+                  runOnUiThread(() -> {
+                      logs.append(message).append("\n");
+
+                      if (logs.length() > 10000) {
+                          logs.delete(0, logs.length() - 8000);
+                      }
+
+                      if (diagnostic != null) {
+                          diagnostic.setText(logs.toString());
+                      }
+                  });
+              }
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  getWindow().getDecorView().setSystemUiVisibility(
-                      View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                  getWindow().setFlags(
+                      WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                      WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                   );
 
                   WebView.setWebContentsDebuggingEnabled(true);
 
-                  webView = new WebView(this);
+                  FrameLayout root = new FrameLayout(this);
 
-                  webView.setLayerType(
-                      View.LAYER_TYPE_HARDWARE,
-                      null
-                  );
+                  webView = new WebView(this);
+                  webView.setBackgroundColor(Color.rgb(16, 27, 44));
+                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
                   WebSettings settings = webView.getSettings();
 
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setDatabaseEnabled(true);
-
-                  settings.setAllowFileAccess(false);
-                  settings.setAllowContentAccess(false);
-
-                  settings.setJavaScriptCanOpenWindowsAutomatically(false);
-                  settings.setSupportMultipleWindows(false);
-
-                  settings.setMediaPlaybackRequiresUserGesture(false);
-
                   settings.setLoadsImagesAutomatically(true);
                   settings.setBlockNetworkImage(false);
-
+                  settings.setMediaPlaybackRequiresUserGesture(false);
                   settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+                  settings.setSupportZoom(false);
+                  settings.setBuiltInZoomControls(false);
+                  settings.setDisplayZoomControls(false);
 
-                  settings.setMixedContentMode(
-                      WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                  if (Build.VERSION.SDK_INT >= 21) {
+                      settings.setMixedContentMode(
+                          WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                      );
+                  }
+
+                  root.addView(
+                      webView,
+                      new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          FrameLayout.LayoutParams.MATCH_PARENT
+                      )
                   );
 
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                      settings.setOffscreenPreRaster(true);
+                  diagnostic = new TextView(this);
+                  diagnostic.setTextColor(Color.WHITE);
+                  diagnostic.setTextSize(11);
+                  diagnostic.setTypeface(Typeface.MONOSPACE);
+                  diagnostic.setPadding(
+                      dp(10), dp(8), dp(10), dp(8)
+                  );
+                  diagnostic.setBackgroundColor(0xDD101820);
+                  diagnostic.setTextIsSelectable(true);
+                  diagnostic.setGravity(Gravity.TOP);
+                  diagnostic.setMaxLines(16);
+
+                  FrameLayout.LayoutParams panelParams =
+                      new FrameLayout.LayoutParams(
+                          FrameLayout.LayoutParams.MATCH_PARENT,
+                          dp(245),
+                          Gravity.TOP
+                      );
+
+                  panelParams.setMargins(
+                      dp(5), dp(5), dp(5), 0
+                  );
+
+                  root.addView(diagnostic, panelParams);
+
+                  setContentView(root);
+
+                  addLog("=== AOBAZAKA DIAGNOSTIC ===");
+                  addLog("Device: " + Build.MANUFACTURER
+                      + " " + Build.MODEL);
+                  addLog("Android: " + Build.VERSION.RELEASE);
+                  addLog("SDK: " + Build.VERSION.SDK_INT);
+                  addLog("Hardware acceleration: enabled");
+
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      android.content.pm.PackageInfo info =
+                          WebView.getCurrentWebViewPackage();
+
+                      if (info != null) {
+                          addLog("WebView package: " + info.packageName);
+                          addLog("WebView version: " + info.versionName);
+                      } else {
+                          addLog("WebView package: UNKNOWN");
+                      }
+                  } else {
+                      addLog("WebView version: API unavailable");
                   }
 
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                      settings.setSafeBrowsingEnabled(true);
-                  }
+                  addLog("Opening original website...");
+                  addLog(URL);
 
                   webView.setWebViewClient(new WebViewClient() {
 
@@ -230,8 +294,7 @@ jobs:
                           String url,
                           android.graphics.Bitmap favicon
                       ) {
-                          super.onPageStarted(view, url, favicon);
-                          Log.i(TAG, "Loading: " + url);
+                          addLog("PAGE START: " + url);
                       }
 
                       @Override
@@ -239,22 +302,8 @@ jobs:
                           WebView view,
                           String url
                       ) {
-                          super.onPageFinished(view, url);
-
-                          Log.i(TAG, "Page finished: " + url);
-
-                          view.evaluateJavascript(
-                              "(function() {" +
-                              "var c=document.createElement('canvas');" +
-                              "var g=c.getContext('webgl2');" +
-                              "return JSON.stringify({" +
-                              "webgl2:!!g," +
-                              "userAgent:navigator.userAgent," +
-                              "url:location.href" +
-                              "});" +
-                              "})()",
-                              result -> Log.i(TAG, "GPU TEST: " + result)
-                          );
+                          addLog("PAGE FINISHED: " + url);
+                          runWebGLTest();
                       }
 
                       @Override
@@ -265,13 +314,11 @@ jobs:
                       ) {
                           super.onReceivedError(view, request, error);
 
-                          Log.e(
-                              TAG,
-                              "Loading error: " +
-                              request.getUrl() +
-                              " : " +
-                              error.getDescription()
-                          );
+                          addLog("RESOURCE ERROR:");
+                          addLog(request.getUrl().toString());
+                          addLog("CODE: " + error.getErrorCode());
+                          addLog("DETAIL: " +
+                              error.getDescription());
                       }
 
                       @Override
@@ -281,46 +328,101 @@ jobs:
                           WebResourceResponse response
                       ) {
                           super.onReceivedHttpError(
-                              view,
-                              request,
-                              response
+                              view, request, response
                           );
 
-                          Log.e(
-                              TAG,
-                              "HTTP error: " +
-                              request.getUrl() +
-                              " Code: " +
-                              response.getStatusCode()
-                          );
+                          addLog("HTTP ERROR: " +
+                              response.getStatusCode());
+                          addLog(request.getUrl().toString());
+                      }
+
+                      @Override
+                      public boolean onRenderProcessGone(
+                          WebView view,
+                          RenderProcessGoneDetail detail
+                      ) {
+                          addLog("FATAL: WEBVIEW RENDERER CRASHED");
+                          addLog("Did crash: " + detail.didCrash());
+                          addLog("Priority: " +
+                              detail.rendererPriorityAtExit());
+                          return true;
                       }
                   });
 
                   webView.setWebChromeClient(new WebChromeClient() {
 
                       @Override
+                      public void onProgressChanged(
+                          WebView view,
+                          int newProgress
+                      ) {
+                          progress = newProgress;
+                          addLog("Loading progress: " + progress + "%");
+                      }
+
+                      @Override
                       public boolean onConsoleMessage(
                           ConsoleMessage message
                       ) {
-                          Log.e(
-                              TAG,
-                              "JS: " +
-                              message.message() +
-                              " | Line: " +
-                              message.lineNumber() +
-                              " | Source: " +
-                              message.sourceId()
-                          );
+                          String level =
+                              message.messageLevel().toString();
+
+                          addLog("JS [" + level + "]: " +
+                              message.message());
+
+                          addLog("SOURCE: " +
+                              message.sourceId() +
+                              ":" + message.lineNumber());
 
                           return true;
                       }
+
+                      @Override
+                      public void onReceivedTitle(
+                          WebView view,
+                          String title
+                      ) {
+                          addLog("PAGE TITLE: " + title);
+                      }
                   });
 
-                  setContentView(webView);
+                  webView.loadUrl(URL);
+              }
 
-                  Log.i(TAG, "Opening original Aobazaka world");
+              private void runWebGLTest() {
+                  String js =
+                      "(function() {" +
+                      "try {" +
+                      "var c=document.createElement('canvas');" +
+                      "var g=c.getContext('webgl2');" +
+                      "if(!g) return JSON.stringify({" +
+                      "webgl2:false,error:'getContext returned null'});" +
+                      "var ext=g.getExtension('WEBGL_debug_renderer_info');" +
+                      "var vendor=ext?g.getParameter(ext.UNMASKED_VENDOR_WEBGL):'hidden';" +
+                      "var renderer=ext?g.getParameter(ext.UNMASKED_RENDERER_WEBGL):'hidden';" +
+                      "var version=g.getParameter(g.VERSION);" +
+                      "var maxTexture=g.getParameter(g.MAX_TEXTURE_SIZE);" +
+                      "var result={" +
+                      "webgl2:true," +
+                      "version:version," +
+                      "vendor:vendor," +
+                      "renderer:renderer," +
+                      "maxTexture:maxTexture" +
+                      "};" +
+                      "var lose=g.getExtension('WEBGL_lose_context');" +
+                      "if(lose) lose.loseContext();" +
+                      "return JSON.stringify(result);" +
+                      "} catch(e) {" +
+                      "return JSON.stringify({" +
+                      "webgl2:false,error:String(e)});" +
+                      "}" +
+                      "})()";
 
-                  webView.loadUrl(START_URL);
+                  webView.evaluateJavascript(js, result -> {
+                      addLog("=== WEBGL 2 TEST ===");
+                      addLog("RESULT: " + result);
+                      addLog("=== DIAGNOSTIC READY ===");
+                  });
               }
 
               @Override
@@ -339,15 +441,14 @@ jobs:
                       webView.destroy();
                       webView = null;
                   }
-
                   super.onDestroy();
               }
           }
           EOF
 
-          echo "Aobazaka Android project generated."
+          echo "Diagnostic Android project generated."
 
-      - name: Build Android APK
+      - name: Build APK
         working-directory: android
         run: gradle --no-daemon assembleDebug
 
@@ -355,21 +456,14 @@ jobs:
         shell: bash
         run: |
           set -e
-
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -f "$APK" ]; then
-            echo "ERROR: APK not found"
-            exit 1
-          fi
-
-          echo "APK successfully generated:"
+          test -f "$APK"
           ls -lh "$APK"
 
-      - name: Upload Aobazaka APK
+      - name: Upload diagnostic APK
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-Android-APK
+          name: Aobazaka-Huawei-Diagnostic-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
