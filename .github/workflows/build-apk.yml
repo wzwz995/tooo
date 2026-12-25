@@ -17,185 +17,76 @@ steps:
   - name: Checkout repository
     uses: actions/checkout@v4
 
-  - name: Set up Python
-    uses: actions/setup-python@v5
-    with:
-      python-version: "3.12"
-
-  - name: Inspect original ZIP and source code
+  - name: Check ZIP
     shell: bash
     run: |
       set -e
-
       ZIP="aobazaka-world-apk-build.zip"
-
-      if [ ! -f "$ZIP" ]; then
-        echo "ERROR: Original ZIP not found!"
-        exit 1
-      fi
-
-      mkdir -p diagnostic
-
-      echo "Checking ZIP integrity..."
+      test -f "$ZIP"
       unzip -t "$ZIP"
+      mkdir -p diagnostic/source
+      python -m zipfile -e "$ZIP" diagnostic/source
 
-      echo "Extracting original source..."
-      python - <<'PY'
-      import zipfile
-      import os
-
-      with zipfile.ZipFile("aobazaka-world-apk-build.zip") as z:
-          z.extractall("diagnostic/source")
-
-      print("ZIP extraction completed.")
-      print("Total files:", sum(
-          len(files) for _, _, files in os.walk("diagnostic/source")
-      ))
-      PY
-
-      echo "Analyzing JavaScript and HTML..."
+  - name: Analyze source
+    shell: bash
+    run: |
       python - <<'PY'
       import os
-      import re
 
       root = "diagnostic/source"
       report = []
 
-      report.append("=== AOBAZAKA SOURCE DIAGNOSTIC ===\n")
-
-      keywords = [
-          "ArrayBuffer",
-          "arrayBuffer",
-          "Float32Array",
-          "Uint8Array",
-          "DataView",
-          "texImage2D",
-          "generateMipmap",
-          "MAX_TEXTURE_SIZE",
-          "WebGLRenderer",
-          "setPixelRatio",
-          "new ArrayBuffer"
-      ]
+      report.append("=== AOBAZAKA SOURCE REPORT ===")
 
       files = []
 
       for base, dirs, names in os.walk(root):
-          dirs[:] = [
-              d for d in dirs
-              if d not in ["node_modules", ".git", "dist-cache"]
-          ]
-
+          dirs[:] = [d for d in dirs if d not in ["node_modules", ".git"]]
           for name in names:
               path = os.path.join(base, name)
-
-              if name.endswith((
-                  ".html", ".js", ".mjs", ".json"
-              )):
+              if name.endswith((".html", ".js", ".mjs", ".json")):
                   files.append(path)
 
-      report.append(f"Source files found: {len(files)}\n")
+      report.append("Source files: " + str(len(files)))
 
       for path in files:
-          size = os.path.getsize(path)
-          report.append(f"FILE: {path} ({size} bytes)")
+          report.append("FILE: " + path)
 
-      report.append("\n=== HTML ENTRY FILES ===")
-
-      for path in files:
-          if os.path.basename(path).lower() in [
-              "index.html", "main.html"
-          ]:
-              report.append("\nENTRY: " + path)
-
+          if path.endswith((".html", ".js", ".mjs")):
               with open(path, encoding="utf-8", errors="replace") as f:
                   lines = f.readlines()
 
-              report.append(
-                  f"Total lines: {len(lines)}"
-              )
-
               if len(lines) >= 4993:
-                  report.append(
-                      "\n=== ORIGINAL ERROR LINE 4993 ==="
-                  )
+                  report.append("=== LINE 4993 ===")
+                  for i in range(4982, min(5005, len(lines))):
+                      report.append(f"{i+1}: {lines[i].rstrip()}")
 
-                  start = max(0, 4993 - 16)
-                  end = min(len(lines), 4993 + 15)
-
-                  for i in range(start, end):
-                      report.append(
-                          f"{i+1}: {lines[i].rstrip()}"
-                      )
-
-      report.append("\n=== MEMORY RELATED CODE ===")
-
-      for path in files:
-          try:
-              with open(
-                  path, encoding="utf-8", errors="replace"
-              ) as f:
-                  lines = f.readlines()
-
-              matches = []
+              keywords = [
+                  "ArrayBuffer",
+                  "Float32Array",
+                  "Uint8Array",
+                  "texImage2D",
+                  "generateMipmap",
+                  "WebGLRenderer",
+                  "setPixelRatio"
+              ]
 
               for i, line in enumerate(lines):
                   if any(k in line for k in keywords):
-                      matches.append((i, line.rstrip()))
-
-              if matches:
-                  report.append("\nFILE: " + path)
-
-                  for i, line in matches[:35]:
-                      report.append(
-                          f"{i+1}: {line[:350]}"
-                      )
-
-                  if len(matches) > 35:
-                      report.append(
-                          f"... {len(matches)-35} more matches"
-                      )
-
-          except Exception as e:
-              report.append(
-                  f"READ ERROR: {path}: {e}"
-              )
-
-      report.append("\n=== LARGE FILES ===")
-
-      large = []
-
-      for base, dirs, names in os.walk(root):
-          for name in names:
-              path = os.path.join(base, name)
-              size = os.path.getsize(path)
-
-              if size > 1024 * 1024:
-                  large.append((size, path))
-
-      for size, path in sorted(large, reverse=True)[:50]:
-          report.append(
-              f"{size / 1024 / 1024:.2f} MB: {path}"
-          )
-
-      report.append("\n=== DIAGNOSTIC COMPLETE ===")
+                      report.append(f"{path}:{i+1}: {line.rstrip()[:300]}")
 
       os.makedirs("diagnostic", exist_ok=True)
 
-      with open(
-          "diagnostic/REPORT.txt",
-          "w",
-          encoding="utf-8"
-      ) as f:
+      with open("diagnostic/REPORT.txt", "w", encoding="utf-8") as f:
           f.write("\n".join(report))
 
       print("\n".join(report))
       PY
 
-  - name: Upload diagnostic report
-    if: always()
+  - name: Upload report
     uses: actions/upload-artifact@v4
     with:
       name: Aobazaka-Source-Diagnostic
       path: diagnostic/REPORT.txt
-      if-no-files-found: warn
+      if-no-files-found: error
       retention-days: 30
