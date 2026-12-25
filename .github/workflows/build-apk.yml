@@ -119,6 +119,214 @@ jobs:
         working-directory: extracted/aobazaka-world-main
         run: npm run build -- --base=./
 
+      - name: Add on-screen error diagnostic panel
+        working-directory: extracted/aobazaka-world-main
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          p = Path("dist/index.html")
+          if not p.exists():
+              raise SystemExit("ERROR: dist/index.html not found")
+
+          html = p.read_text(encoding="utf-8")
+
+          diagnostic = r'''
+          <script>
+          (function () {
+            "use strict";
+
+            var logs = [];
+            var panel = null;
+            var output = null;
+            var button = null;
+            var opened = false;
+
+            function safeText(value) {
+              try {
+                if (value instanceof Error) {
+                  return value.name + ": " + value.message +
+                    (value.stack ? "\n" + value.stack : "");
+                }
+                if (typeof value === "string") return value;
+                if (value === undefined) return "undefined";
+                return JSON.stringify(value);
+              } catch (e) {
+                return String(value);
+              }
+            }
+
+            function addLog(type, message) {
+              var entry = new Date().toLocaleTimeString() +
+                " [" + type + "] " + message;
+
+              logs.push(entry);
+              if (logs.length > 80) logs.shift();
+
+              if (output) {
+                output.textContent = logs.join("\n\n");
+                output.scrollTop = output.scrollHeight;
+              }
+
+              if (panel && type !== "INFO") {
+                panel.style.display = "block";
+                opened = true;
+              }
+            }
+
+            function createPanel() {
+              if (panel) return;
+
+              button = document.createElement("button");
+              button.textContent = "诊断";
+              button.style.cssText =
+                "position:fixed;right:12px;top:12px;z-index:2147483647;" +
+                "padding:10px 16px;background:#b3261e;color:white;" +
+                "border:0;border-radius:10px;font-size:15px;font-weight:bold;";
+
+              panel = document.createElement("div");
+              panel.style.cssText =
+                "display:none;position:fixed;left:8px;right:8px;top:55px;" +
+                "bottom:8px;z-index:2147483646;background:#151515;color:white;" +
+                "border:2px solid #d65b52;border-radius:12px;padding:12px;" +
+                "box-sizing:border-box;font-size:13px;";
+
+              var title = document.createElement("div");
+              title.textContent = "青葉坂 APK 错误诊断";
+              title.style.cssText =
+                "font-size:17px;font-weight:bold;margin-bottom:8px;";
+
+              var info = document.createElement("div");
+              info.textContent =
+                "请将下面的错误内容截图发给 ChatGPT。";
+              info.style.cssText = "color:#ddd;margin-bottom:8px;";
+
+              output = document.createElement("textarea");
+              output.readOnly = true;
+              output.style.cssText =
+                "width:100%;height:calc(100% - 105px);background:#080808;" +
+                "color:#b8f5b8;border:1px solid #555;border-radius:6px;" +
+                "padding:8px;box-sizing:border-box;font-size:12px;" +
+                "white-space:pre-wrap;";
+
+              var copy = document.createElement("button");
+              copy.textContent = "复制错误日志";
+              copy.style.cssText =
+                "margin-top:8px;padding:9px 14px;background:#287bce;" +
+                "color:white;border:0;border-radius:7px;";
+
+              copy.onclick = function () {
+                output.focus();
+                output.select();
+                try {
+                  document.execCommand("copy");
+                  copy.textContent = "已尝试复制，请检查";
+                } catch (e) {
+                  copy.textContent = "请长按日志手动复制";
+                }
+              };
+
+              var close = document.createElement("button");
+              close.textContent = "关闭";
+              close.style.cssText =
+                "margin:8px 0 0 8px;padding:9px 14px;" +
+                "background:#555;color:white;border:0;border-radius:7px;";
+
+              close.onclick = function () {
+                panel.style.display = "none";
+                opened = false;
+              };
+
+              button.onclick = function () {
+                opened = !opened;
+                panel.style.display = opened ? "block" : "none";
+              };
+
+              panel.appendChild(title);
+              panel.appendChild(info);
+              panel.appendChild(output);
+              panel.appendChild(copy);
+              panel.appendChild(close);
+
+              document.body.appendChild(button);
+              document.body.appendChild(panel);
+
+              output.textContent = logs.join("\n\n");
+            }
+
+            var oldError = console.error;
+            console.error = function () {
+              var message = Array.prototype.map.call(
+                arguments, safeText
+              ).join(" ");
+              addLog("CONSOLE ERROR", message);
+              return oldError.apply(console, arguments);
+            };
+
+            var oldWarn = console.warn;
+            console.warn = function () {
+              var message = Array.prototype.map.call(
+                arguments, safeText
+              ).join(" ");
+              addLog("CONSOLE WARNING", message);
+              return oldWarn.apply(console, arguments);
+            };
+
+            window.addEventListener("error", function (event) {
+              var message = event.message || "未知运行错误";
+              if (event.filename) message += "\n文件: " + event.filename;
+              if (event.lineno) message += "\n行号: " + event.lineno;
+              if (event.error) message += "\n" + safeText(event.error);
+              addLog("JAVASCRIPT ERROR", message);
+            }, true);
+
+            window.addEventListener("unhandledrejection", function (event) {
+              addLog("PROMISE ERROR", safeText(event.reason));
+            });
+
+            window.addEventListener("webglcontextlost", function () {
+              addLog("WEBGL ERROR", "WebGL 上下文丢失，可能是显存或 GPU 资源不足。");
+            }, true);
+
+            document.addEventListener("error", function (event) {
+              var target = event.target;
+              if (target && target !== window) {
+                addLog("RESOURCE ERROR",
+                  (target.tagName || "资源") + " 加载失败: " +
+                  (target.src || target.href || "未知地址"));
+              }
+            }, true);
+
+            addLog("INFO", "诊断监听已启动。");
+
+            function startPanel() {
+              createPanel();
+              addLog("INFO", "手机诊断面板已就绪。");
+            }
+
+            if (document.readyState === "loading") {
+              document.addEventListener("DOMContentLoaded", startPanel);
+            } else {
+              startPanel();
+            }
+
+            window.addEventListener("load", function () {
+              addLog("INFO", "网页 load 事件已完成。");
+            });
+          })();
+          </script>
+          '''
+
+          if "</head>" in html:
+              html = html.replace("</head>", diagnostic + "\n</head>", 1)
+          else:
+              html = diagnostic + "\n" + html
+
+          p.write_text(html, encoding="utf-8")
+          print("On-screen diagnostic panel injected")
+          PY
+
       - name: Create Android project
         working-directory: extracted/aobazaka-world-main
         run: |
@@ -135,7 +343,7 @@ jobs:
       - name: Upload Aobazaka APK
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-Android-APK
+          name: Aobazaka-Android-APK-Diagnostic
           path: extracted/aobazaka-world-main/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
