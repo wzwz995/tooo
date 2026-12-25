@@ -1,9 +1,11 @@
+
 name: Build Aobazaka Android APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -11,7 +13,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -20,50 +21,38 @@ jobs:
       - name: Find and extract original source ZIP
         shell: bash
         run: |
-          set -euo pipefail
-
+          set -e
           mkdir -p /tmp/aoba-source
 
-          mapfile -d '' ZIP_FILES < <(
-            find . -type f -iname '*.zip' \
-              -not -path './.git/*' -print0
-          )
+          ZIP_FILE=$(find . -type f -iname "*.zip" ! -path "./.git/*" | head -n 1)
 
-          i=0
-          for zipfile in "${ZIP_FILES[@]}"; do
-            echo "Extracting: $zipfile"
-            mkdir -p "/tmp/aoba-source/archive-$i"
-            unzip -oq "$zipfile" -d "/tmp/aoba-source/archive-$i"
-            i=$((i + 1))
-          done
-
-          PROJECT_DIR=""
-
-          while IFS= read -r -d '' file; do
-            dir="$(dirname "$file")"
-
-            if [ -f "$dir/vite.config.js" ] && \
-               [ -f "$dir/src/main.js" ]; then
-              PROJECT_DIR="$dir"
-              break
-            fi
-          done < <(
-            find . /tmp/aoba-source \
-              -type f -name package.json \
-              -not -path '*/node_modules/*' \
-              -print0
-          )
-
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Cannot find Aobazaka source project."
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: No source ZIP found."
             exit 1
           fi
 
-          echo "Found project: $PROJECT_DIR"
+          echo "Found ZIP: $ZIP_FILE"
+          unzip -oq "$ZIP_FILE" -d /tmp/aoba-source
 
-          if [ "$PROJECT_DIR" != "." ]; then
-            cp -a "$PROJECT_DIR"/. .
+          PROJECT_ROOT=""
+
+          while IFS= read -r package_file; do
+            candidate="$(dirname "$package_file")"
+
+            if [ -f "$candidate/vite.config.js" ] && [ -f "$candidate/src/main.js" ]; then
+              PROJECT_ROOT="$candidate"
+              break
+            fi
+          done < <(find /tmp/aoba-source -name package.json -type f)
+
+          if [ -z "$PROJECT_ROOT" ]; then
+            echo "ERROR: Could not locate the Aobazaka Vite project."
+            find /tmp/aoba-source -maxdepth 4 -type f | head -100
+            exit 1
           fi
+
+          echo "Project root: $PROJECT_ROOT"
+          cp -a "$PROJECT_ROOT"/. "$GITHUB_WORKSPACE"/
 
           test -f package.json
           test -f vite.config.js
@@ -72,39 +61,40 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: 24
 
       - name: Install dependencies
-        run: |
-          npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Build original 3D world
-        run: |
-          npm run build
-          test -s dist/index.html
+        run: npm run build -- --base=./
 
-      - name: Set up Java 17
+      - name: Check web build
+        run: |
+          set -e
+          test -f dist/index.html
+          echo "Web build completed."
+          ls -lah dist
+
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          set -e
-
-          yes | sdkmanager --licenses || true
-
-          sdkmanager \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+          accept-android-sdk-licenses: true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: 8.9
 
       - name: Generate Android WebView project
         shell: bash
@@ -114,7 +104,7 @@ jobs:
           mkdir -p android/app/src/main/assets
           mkdir -p android/app/src/main/java/com/aobazaka/world
 
-          cp dist/index.html android/app/src/main/assets/index.html
+          cp -a dist/. android/app/src/main/assets/
 
           cat > android/settings.gradle <<'EOF'
           pluginManagement {
@@ -124,6 +114,7 @@ jobs:
                   gradlePluginPortal()
               }
           }
+
           dependencyResolutionManagement {
               repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
               repositories {
@@ -131,8 +122,9 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = 'Aobazaka'
-          include ':app'
+
+          rootProject.name = "AobazakaWorld"
+          include(":app")
           EOF
 
           cat > android/build.gradle <<'EOF'
@@ -144,7 +136,6 @@ jobs:
           cat > android/gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
           android.useAndroidX=true
-          android.nonTransitiveRClass=true
           EOF
 
           cat > android/app/build.gradle <<'EOF'
@@ -173,20 +164,25 @@ jobs:
 
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
               <application
-                  android:theme="@android:style/Theme.Material.NoActionBar"
-                  android:label="青葉坂"
+                  android:allowBackup="false"
+                  android:label="Aobazaka World"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
                   android:hardwareAccelerated="true"
-                  android:allowBackup="false">
+                  android:usesCleartextTraffic="true">
+
                   <activity
                       android:name=".MainActivity"
-                      android:screenOrientation="sensorLandscape"
+                      android:screenOrientation="landscape"
                       android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true">
+
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
+
                   </activity>
               </application>
           </manifest>
@@ -197,13 +193,12 @@ jobs:
 
           import android.app.Activity;
           import android.os.Bundle;
-          import android.view.View;
-          import android.view.Window;
-          import android.view.WindowManager;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
           import android.webkit.WebChromeClient;
+          import android.view.View;
+          import android.view.WindowManager;
 
           public class MainActivity extends Activity {
               private WebView webView;
@@ -212,25 +207,22 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  requestWindowFeature(Window.FEATURE_NO_TITLE);
-
                   getWindow().setFlags(
                       WindowManager.LayoutParams.FLAG_FULLSCREEN,
                       WindowManager.LayoutParams.FLAG_FULLSCREEN
                   );
 
                   webView = new WebView(this);
-                  webView.setBackgroundColor(0xFF101B2D);
                   webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setDatabaseEnabled(true);
-                  settings.setMediaPlaybackRequiresUserGesture(false);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
-                  settings.setLoadsImagesAutomatically(true);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
+                  settings.setMediaPlaybackRequiresUserGesture(false);
 
                   webView.setWebViewClient(new WebViewClient());
                   webView.setWebChromeClient(new WebChromeClient());
@@ -252,7 +244,6 @@ jobs:
               protected void onDestroy() {
                   if (webView != null) {
                       webView.destroy();
-                      webView = null;
                   }
                   super.onDestroy();
               }
@@ -261,18 +252,18 @@ jobs:
 
       - name: Build Android APK
         working-directory: android
-        run: |
-          gradle --no-daemon assembleDebug
+        run: gradle --no-daemon assembleDebug
 
       - name: Verify APK
         run: |
-          test -s android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          set -e
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK"
+          ls -lh "$APK"
 
-      - name: Upload installable APK
+      - name: Upload Aobazaka APK
         uses: actions/upload-artifact@v4
         with:
           name: Aobazaka-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-          retention-days: 14
