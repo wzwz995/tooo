@@ -22,8 +22,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: extracted/aobazaka-world-main/package-lock.json
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -32,13 +30,12 @@ jobs:
           java-version: 21
 
       - name: Set up Android SDK
-        uses: actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: true
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+        shell: bash
+        run: |
+          set -e
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
       - name: Extract original source ZIP
         shell: bash
@@ -77,13 +74,8 @@ jobs:
 
           s = s.replace(old_shadow, new_shadow, 1)
 
-          old_roof = (
-              "Math.min(4096,limit),Math.min(2048,limit)"
-          )
-
-          new_roof = (
-              "Math.min(2048,limit),Math.min(1024,limit)"
-          )
+          old_roof = "Math.min(4096,limit),Math.min(2048,limit)"
+          new_roof = "Math.min(2048,limit),Math.min(1024,limit)"
 
           if old_roof not in s:
               raise SystemExit("ERROR: Roof resolution source did not match")
@@ -91,9 +83,8 @@ jobs:
           s = s.replace(old_roof, new_roof, 1)
 
           p.write_text(s, encoding="utf-8")
-          print("Shadow map: 2048 x 1344")
-          print("Roof map: 2048 x 1024")
-          print("Original 3D geometry preserved")
+          print("Shadow and roof maps optimized")
+          print("Original 3D scene preserved")
           PY
 
       - name: Install web dependencies
