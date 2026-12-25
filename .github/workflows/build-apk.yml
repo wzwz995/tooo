@@ -106,6 +106,8 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
 
+          yes | "$SDKMANAGER" --licenses || true
+
           "$SDKMANAGER" "platform-tools"
           "$SDKMANAGER" "platforms;android-35"
           "$SDKMANAGER" "build-tools;35.0.0"
@@ -170,8 +172,8 @@ jobs:
                   applicationId 'com.aobazaka.world'
                   minSdk 23
                   targetSdk 35
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
               }
 
               compileOptions {
@@ -179,23 +181,29 @@ jobs:
                   targetCompatibility JavaVersion.VERSION_17
               }
           }
+
+          dependencies {
+              implementation 'androidx.webkit:webkit:1.12.1'
+          }
           EOF
 
           cat > android/app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+              <uses-permission android:name="android.permission.INTERNET" />
+
               <application
                   android:allowBackup="false"
-                  android:label="Aobazaka World"
-                  android:theme="@android:style/Theme.Material.Light.NoActionBar"
+                  android:label="青葉坂"
                   android:hardwareAccelerated="true"
-                  android:usesCleartextTraffic="true">
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
 
                   <activity
                       android:name=".MainActivity"
-                      android:screenOrientation="landscape"
                       android:configChanges="orientation|screenSize|keyboardHidden"
-                      android:exported="true">
+                      android:exported="true"
+                      android:screenOrientation="sensor">
 
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -212,12 +220,15 @@ jobs:
 
           import android.app.Activity;
           import android.os.Bundle;
+          import android.util.Log;
+          import android.webkit.ConsoleMessage;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
-          import android.webkit.WebChromeClient;
-          import android.view.View;
-          import android.view.WindowManager;
+
+          import androidx.webkit.WebViewAssetLoader;
 
           public class MainActivity extends Activity {
               private WebView webView;
@@ -226,13 +237,17 @@ jobs:
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  getWindow().setFlags(
-                      WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                      WindowManager.LayoutParams.FLAG_FULLSCREEN
-                  );
+                  WebView.setWebContentsDebuggingEnabled(true);
+
+                  WebViewAssetLoader assetLoader =
+                      new WebViewAssetLoader.Builder()
+                          .addPathHandler(
+                              "/assets/",
+                              new WebViewAssetLoader.AssetsPathHandler(this)
+                          )
+                          .build();
 
                   webView = new WebView(this);
-                  webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
 
                   WebSettings settings = webView.getSettings();
                   settings.setJavaScriptEnabled(true);
@@ -240,14 +255,33 @@ jobs:
                   settings.setDatabaseEnabled(true);
                   settings.setAllowFileAccess(true);
                   settings.setAllowContentAccess(true);
-                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
                   settings.setMediaPlaybackRequiresUserGesture(false);
+                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
 
-                  webView.setWebViewClient(new WebViewClient());
-                  webView.setWebChromeClient(new WebChromeClient());
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public android.webkit.WebResourceResponse shouldInterceptRequest(
+                          WebView view, WebResourceRequest request) {
+                          return assetLoader.shouldInterceptRequest(request.getUrl());
+                      }
+                  });
+
+                  webView.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onConsoleMessage(ConsoleMessage message) {
+                          Log.e(
+                              "AobazakaWeb",
+                              message.message() + " Line:" + message.lineNumber()
+                          );
+                          return true;
+                      }
+                  });
 
                   setContentView(webView);
-                  webView.loadUrl("file:///android_asset/index.html");
+
+                  webView.loadUrl(
+                      "https://appassets.androidplatform.net/assets/index.html"
+                  );
               }
 
               @Override
