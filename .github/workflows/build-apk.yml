@@ -1,81 +1,33 @@
-name: Diagnose Aobazaka Source ZIP
-on: workflow_dispatch: push: branches: - main
-permissions: contents: read
-jobs: diagnose: runs-on: ubuntu-latest
-steps:
-  - name: Checkout repository
-    uses: actions/checkout@v4
+name: Aobazaka ZIP Test
 
-  - name: Check ZIP
-    shell: bash
-    run: |
-      set -e
-      ZIP="aobazaka-world-apk-build.zip"
-      test -f "$ZIP"
-      unzip -t "$ZIP"
-      mkdir -p diagnostic/source
-      python -m zipfile -e "$ZIP" diagnostic/source
+on: [push, workflow_dispatch]
 
-  - name: Analyze source
-    shell: bash
-    run: |
-      python - <<'PY'
-      import os
+jobs:
+  test:
+    runs-on: ubuntu-latest
 
-      root = "diagnostic/source"
-      report = []
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      report.append("=== AOBAZAKA SOURCE REPORT ===")
+      - name: Check ZIP
+        shell: bash
+        run: |
+          set -e
+          echo "Checking original ZIP"
+          ls -lh
+          test -f "aobazaka-world-apk-build.zip"
+          unzip -t "aobazaka-world-apk-build.zip"
 
-      files = []
+      - name: Extract ZIP
+        shell: bash
+        run: |
+          set -e
+          mkdir -p extracted
+          python -m zipfile -e aobazaka-world-apk-build.zip extracted
+          echo "ZIP extraction successful"
 
-      for base, dirs, names in os.walk(root):
-          dirs[:] = [d for d in dirs if d not in ["node_modules", ".git"]]
-          for name in names:
-              path = os.path.join(base, name)
-              if name.endswith((".html", ".js", ".mjs", ".json")):
-                  files.append(path)
-
-      report.append("Source files: " + str(len(files)))
-
-      for path in files:
-          report.append("FILE: " + path)
-
-          if path.endswith((".html", ".js", ".mjs")):
-              with open(path, encoding="utf-8", errors="replace") as f:
-                  lines = f.readlines()
-
-              if len(lines) >= 4993:
-                  report.append("=== LINE 4993 ===")
-                  for i in range(4982, min(5005, len(lines))):
-                      report.append(f"{i+1}: {lines[i].rstrip()}")
-
-              keywords = [
-                  "ArrayBuffer",
-                  "Float32Array",
-                  "Uint8Array",
-                  "texImage2D",
-                  "generateMipmap",
-                  "WebGLRenderer",
-                  "setPixelRatio"
-              ]
-
-              for i, line in enumerate(lines):
-                  if any(k in line for k in keywords):
-                      report.append(f"{path}:{i+1}: {line.rstrip()[:300]}")
-
-      os.makedirs("diagnostic", exist_ok=True)
-
-      with open("diagnostic/REPORT.txt", "w", encoding="utf-8") as f:
-          f.write("\n".join(report))
-
-      print("\n".join(report))
-      PY
-
-  - name: Upload report
-    uses: actions/upload-artifact@v4
-    with:
-      name: Aobazaka-Source-Diagnostic
-      path: diagnostic/REPORT.txt
-      if-no-files-found: error
-      retention-days: 30
+      - name: List source files
+        shell: bash
+        run: |
+          find extracted -type f | head -100
