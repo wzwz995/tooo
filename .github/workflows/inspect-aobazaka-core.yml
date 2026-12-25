@@ -1,12 +1,8 @@
 
-name: Aobazaka Core Source Inspection
+name: Aobazaka Extra Core Source
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'inspect-aobazaka-core.yml'
-      - '.github/workflows/inspect-aobazaka-core.yml'
 
 permissions:
   contents: read
@@ -19,21 +15,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract original ZIP
+      - name: Find and extract ZIP
         shell: bash
         run: |
           set -e
           ZIP_FILE="$(find . -maxdepth 3 -type f -iname 'aobazaka-world-apk-build.zip' | head -n 1)"
           if [ -z "$ZIP_FILE" ]; then
-            echo "ERROR: aobazaka-world-apk-build.zip not found"
-            find . -maxdepth 3 -type f
+            echo "ERROR: ZIP file not found"
             exit 1
           fi
           mkdir -p extracted
           unzip -q -o "$ZIP_FILE" -d extracted
-          echo "ZIP extracted: $ZIP_FILE"
+          echo "ZIP extracted successfully"
 
-      - name: Export the three actual source files
+      - name: Extract lightfield and bake source
         shell: bash
         run: |
           python3 <<'PY'
@@ -41,47 +36,48 @@ jobs:
 
           root = Path("extracted")
           targets = [
-              "src/model.js",
-              "src/render/pipeline.js",
-              "src/kit.js",
+              "src/render/lightfield.js",
+              "src/render/bake.js",
           ]
 
-          output = []
+          report = []
+
           for target in targets:
-              matches = list(root.rglob(Path(target).name))
               matches = [
-                  p for p in matches
+                  p for p in root.rglob(Path(target).name)
                   if p.as_posix().endswith(target)
               ]
 
-              output.append("=" * 80)
-              output.append("FILE: " + target)
-              output.append("=" * 80)
+              report.append("=" * 80)
+              report.append("FILE: " + target)
+              report.append("=" * 80)
 
               if not matches:
-                  output.append("ERROR: FILE NOT FOUND")
+                  report.append("ERROR: FILE NOT FOUND")
                   print("MISSING:", target)
                   continue
 
               file = matches[0]
-              content = file.read_text(encoding="utf-8", errors="replace")
-              output.append(content)
-              print("FOUND:", file, "| lines:", len(content.splitlines()))
+              content = file.read_text(
+                  encoding="utf-8",
+                  errors="replace"
+              )
+              report.append(content)
+              print("FOUND:", target)
+              print("LINES:", len(content.splitlines()))
 
-          Path("aobazaka-core-source.txt").write_text(
-              "\n".join(output),
+          Path("aobazaka-extra-source.txt").write_text(
+              "\n".join(report),
               encoding="utf-8"
           )
           PY
 
-      - name: Show source file report
-        shell: bash
-        run: |
-          cat aobazaka-core-source.txt
+      - name: Display extracted source
+        run: cat aobazaka-extra-source.txt
 
-      - name: Upload actual source files
+      - name: Upload source report
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-Core-Source
-          path: aobazaka-core-source.txt
+          name: Aobazaka-Extra-Core-Source
+          path: aobazaka-extra-source.txt
           if-no-files-found: error
