@@ -36,18 +36,24 @@ jobs:
 
           PROJECT_ROOT=""
 
-          while IFS= read -r package_file; do
+          while IFS= read -r -d '' package_file; do
             candidate="$(dirname "$package_file")"
 
-            if [ -f "$candidate/vite.config.js" ] && [ -f "$candidate/src/main.js" ]; then
+            if { [ -f "$candidate/vite.config.js" ] || \
+                 [ -f "$candidate/vite.config.ts" ] || \
+                 [ -f "$candidate/vite.config.mjs" ]; } && \
+               { [ -f "$candidate/src/main.js" ] || \
+                 [ -f "$candidate/src/main.ts" ] || \
+                 [ -f "$candidate/src/main.jsx" ] || \
+                 [ -f "$candidate/src/main.tsx" ]; }; then
               PROJECT_ROOT="$candidate"
               break
             fi
-          done < <(find /tmp/aoba-source -name package.json -type f)
+          done < <(find /tmp/aoba-source -name package.json -type f -print0)
 
           if [ -z "$PROJECT_ROOT" ]; then
-            echo "ERROR: Could not locate the Aobazaka Vite project."
-            find /tmp/aoba-source -maxdepth 4 -type f | head -100
+            echo "ERROR: Cannot locate original Vite project."
+            find /tmp/aoba-source -maxdepth 5 -type f | head -100
             exit 1
           fi
 
@@ -55,26 +61,36 @@ jobs:
           cp -a "$PROJECT_ROOT"/. "$GITHUB_WORKSPACE"/
 
           test -f package.json
-          test -f vite.config.js
-          test -f src/main.js
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 22
 
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        shell: bash
+        run: |
+          set -e
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Build original 3D world
         run: npm run build -- --base=./
 
       - name: Check web build
+        shell: bash
         run: |
           set -e
           test -f dist/index.html
+
+          echo "Checking original 3D assets..."
+          find dist -maxdepth 3 -type f | head -100
+
           echo "Web build completed."
-          ls -lah dist
+          du -sh dist
 
       - name: Set up Java
         uses: actions/setup-java@v4
@@ -100,8 +116,6 @@ jobs:
             echo "ERROR: sdkmanager not found."
             exit 1
           fi
-
-          echo "Using sdkmanager: $SDKMANAGER"
 
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
@@ -172,8 +186,8 @@ jobs:
                   applicationId 'com.aobazaka.world'
                   minSdk 23
                   targetSdk 35
-                  versionCode 2
-                  versionName '1.1'
+                  versionCode 3
+                  versionName '1.2'
               }
 
               compileOptions {
@@ -196,13 +210,13 @@ jobs:
                   android:allowBackup="false"
                   android:label="青葉坂"
                   android:hardwareAccelerated="true"
-                  android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
 
                   <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true"
+                      android:hardwareAccelerated="true"
                       android:screenOrientation="sensor">
 
                       <intent-filter>
@@ -220,10 +234,14 @@ jobs:
 
           import android.app.Activity;
           import android.os.Bundle;
+          import android.os.Build;
           import android.util.Log;
+          import android.view.View;
           import android.webkit.ConsoleMessage;
           import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
           import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
           import android.webkit.WebViewClient;
@@ -231,56 +249,140 @@ jobs:
           import androidx.webkit.WebViewAssetLoader;
 
           public class MainActivity extends Activity {
+
+              private static final String TAG = "AobazakaWeb";
               private WebView webView;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
 
-                  WebView.setWebContentsDebuggingEnabled(true);
-
                   WebViewAssetLoader assetLoader =
                       new WebViewAssetLoader.Builder()
                           .addPathHandler(
-                              "/assets/",
+                              "/",
                               new WebViewAssetLoader.AssetsPathHandler(this)
                           )
                           .build();
 
                   webView = new WebView(this);
 
+                  webView.setLayerType(
+                      View.LAYER_TYPE_HARDWARE,
+                      null
+                  );
+
                   WebSettings settings = webView.getSettings();
+
                   settings.setJavaScriptEnabled(true);
                   settings.setDomStorageEnabled(true);
                   settings.setDatabaseEnabled(true);
-                  settings.setAllowFileAccess(true);
-                  settings.setAllowContentAccess(true);
+
+                  settings.setAllowFileAccess(false);
+                  settings.setAllowContentAccess(false);
+
+                  settings.setJavaScriptCanOpenWindowsAutomatically(false);
+                  settings.setSupportMultipleWindows(false);
                   settings.setMediaPlaybackRequiresUserGesture(false);
-                  settings.setJavaScriptCanOpenWindowsAutomatically(true);
+
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      settings.setSafeBrowsingEnabled(true);
+                  }
 
                   webView.setWebViewClient(new WebViewClient() {
+
                       @Override
-                      public android.webkit.WebResourceResponse shouldInterceptRequest(
-                          WebView view, WebResourceRequest request) {
-                          return assetLoader.shouldInterceptRequest(request.getUrl());
+                      public WebResourceResponse shouldInterceptRequest(
+                          WebView view,
+                          WebResourceRequest request
+                      ) {
+                          return assetLoader.shouldInterceptRequest(
+                              request.getUrl()
+                          );
+                      }
+
+                      @Override
+                      public void onPageFinished(
+                          WebView view,
+                          String url
+                      ) {
+                          super.onPageFinished(view, url);
+
+                          Log.i(TAG, "Page loaded: " + url);
+
+                          view.evaluateJavascript(
+                              "(function() {" +
+                              "var c=document.createElement('canvas');" +
+                              "var g=c.getContext('webgl2');" +
+                              "return 'WebGL2=' + !!g;" +
+                              "})()",
+                              result -> Log.i(TAG, result)
+                          );
+                      }
+
+                      @Override
+                      public void onReceivedError(
+                          WebView view,
+                          WebResourceRequest request,
+                          WebResourceError error
+                      ) {
+                          super.onReceivedError(view, request, error);
+
+                          Log.e(
+                              TAG,
+                              "Loading error: " +
+                              request.getUrl() +
+                              " : " +
+                              error.getDescription()
+                          );
+                      }
+
+                      @Override
+                      public void onReceivedHttpError(
+                          WebView view,
+                          WebResourceRequest request,
+                          WebResourceResponse response
+                      ) {
+                          super.onReceivedHttpError(
+                              view,
+                              request,
+                              response
+                          );
+
+                          Log.e(
+                              TAG,
+                              "HTTP error: " +
+                              request.getUrl() +
+                              " Code: " +
+                              response.getStatusCode()
+                          );
                       }
                   });
 
                   webView.setWebChromeClient(new WebChromeClient() {
+
                       @Override
-                      public boolean onConsoleMessage(ConsoleMessage message) {
+                      public boolean onConsoleMessage(
+                          ConsoleMessage message
+                      ) {
                           Log.e(
-                              "AobazakaWeb",
-                              message.message() + " Line:" + message.lineNumber()
+                              TAG,
+                              message.message() +
+                              " Line: " +
+                              message.lineNumber()
                           );
+
                           return true;
                       }
                   });
 
                   setContentView(webView);
 
+                  // Vite base=./ uses relative paths.
+                  // Loading index.html from the root keeps
+                  // assets/js/... and other resources correct.
                   webView.loadUrl(
-                      "https://appassets.androidplatform.net/assets/index.html"
+                      "https://appassets.androidplatform.net/index.html"
                   );
               }
 
@@ -296,22 +398,32 @@ jobs:
               @Override
               protected void onDestroy() {
                   if (webView != null) {
+                      webView.stopLoading();
                       webView.destroy();
+                      webView = null;
                   }
+
                   super.onDestroy();
               }
           }
           EOF
+
+          echo "Android project generated successfully."
 
       - name: Build Android APK
         working-directory: android
         run: gradle --no-daemon assembleDebug
 
       - name: Verify APK
+        shell: bash
         run: |
           set -e
+
           APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
           test -f "$APK"
+
+          echo "APK successfully generated:"
           ls -lh "$APK"
 
       - name: Upload Aobazaka APK
@@ -320,3 +432,4 @@ jobs:
           name: Aobazaka-Android-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
