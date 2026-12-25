@@ -1,0 +1,80 @@
+
+name: Inspect Aobazaka Core Files
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract original ZIP
+        shell: bash
+        run: |
+          set -e
+          ZIP="$(find . -maxdepth 2 -name 'aobazaka-world-apk-build.zip' -print -quit)"
+
+          if [ -z "$ZIP" ]; then
+            echo "Original ZIP not found"
+            exit 1
+          fi
+
+          mkdir -p extracted report
+          unzip -q "$ZIP" -d extracted
+
+          echo "ZIP extracted successfully"
+
+      - name: Collect core source files
+        shell: bash
+        run: |
+          set -e
+
+          ROOT="$(find extracted -type f -path '*/src/model.js' -print -quit | sed 's#/src/model.js##')"
+
+          if [ -z "$ROOT" ]; then
+            echo "ERROR: src/model.js not found"
+            find extracted -maxdepth 4 -type f | head -100
+            exit 1
+          fi
+
+          echo "Project root: $ROOT" > report/README.txt
+
+          for FILE in \
+            src/model.js \
+            src/render/pipeline.js \
+            src/kit.js
+          do
+            if [ ! -f "$ROOT/$FILE" ]; then
+              echo "MISSING: $FILE" >> report/README.txt
+              continue
+            fi
+
+            {
+              echo ""
+              echo "========================================"
+              echo "FILE: $FILE"
+              echo "========================================"
+              cat "$ROOT/$FILE"
+            } >> report/core-source.txt
+          done
+
+          grep -RniE \
+            'ArrayBuffer|DataTexture|CanvasTexture|TextureLoader|ImageBitmap|createImageBitmap|WebGLRenderTarget|HalfFloatType|FloatType|setSize|setPixelRatio|dispose\(' \
+            "$ROOT/src" --include='*.js' \
+            > report/memory-references.txt || true
+
+          echo "Core source files collected."
+
+      - name: Upload core inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aobazaka-Core-Source
+          path: report/
+          if-no-files-found: error
