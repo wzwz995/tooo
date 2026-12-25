@@ -1,0 +1,100 @@
+
+name: Aobazaka Build Type Inspection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Extract original ZIP
+        run: |
+          set -e
+          mkdir -p extracted
+          python -m zipfile -e aobazaka-world-apk-build.zip extracted
+
+      - name: Inspect Android and web project
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+
+          root = "extracted"
+          output = []
+
+          important = {
+              "package.json",
+              "package-lock.json",
+              "yarn.lock",
+              "pnpm-lock.yaml",
+              "capacitor.config.json",
+              "capacitor.config.ts",
+              "capacitor.config.js",
+              "settings.gradle",
+              "settings.gradle.kts",
+              "build.gradle",
+              "build.gradle.kts",
+              "gradlew",
+              "vite.config.js",
+              "vite.config.ts",
+              "index.html",
+              "AndroidManifest.xml"
+          }
+
+          output.append("=== AOBAZAKA BUILD TYPE ===")
+
+          for base, dirs, files in os.walk(root):
+              dirs[:] = [
+                  d for d in dirs
+                  if d not in ("node_modules", ".git", "dist", "build")
+              ]
+
+              rel = os.path.relpath(base, root)
+              depth = rel.count(os.sep) if rel != "." else 0
+              if depth > 5:
+                  dirs[:] = []
+                  continue
+
+              for name in sorted(files):
+                  path = os.path.join(base, name)
+                  relpath = os.path.relpath(path, root)
+
+                  if name in important:
+                      output.append("")
+                      output.append("===== " + relpath + " =====")
+
+                      if name == "package.json":
+                          try:
+                              with open(path, encoding="utf-8") as f:
+                                  output.append(f.read(12000))
+                          except Exception as e:
+                              output.append(str(e))
+                      else:
+                          output.append("FOUND")
+
+          output.append("")
+          output.append("=== TOP LEVEL ===")
+          for name in sorted(os.listdir(root)):
+              output.append(name)
+
+          os.makedirs("diagnostic", exist_ok=True)
+          with open("diagnostic/BUILD_TYPE.txt", "w", encoding="utf-8") as f:
+              f.write("\n".join(output))
+
+          print("\n".join(output))
+          PY
+
+      - name: Upload build type report
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aobazaka-Build-Type-Report
+          path: diagnostic/BUILD_TYPE.txt
+          retention-days: 30
