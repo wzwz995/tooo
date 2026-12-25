@@ -1,4 +1,5 @@
-name: Aobazaka 3D Render Inspection
+
+name: Build Aobazaka Android APK
 
 on:
   workflow_dispatch:
@@ -10,172 +11,140 @@ permissions:
   contents: read
 
 jobs:
-  inspect:
+  build:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract ZIP
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extracted/aobazaka-world-main/package-lock.json
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Android SDK
+        uses: actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+
+      - name: Extract original source ZIP
+        shell: bash
         run: |
           set -e
           mkdir -p extracted
           python -m zipfile -e aobazaka-world-apk-build.zip extracted
-          test -d extracted/aobazaka-world-main/src
-          echo "Source extracted"
+          test -f extracted/aobazaka-world-main/package.json
+          test -f extracted/aobazaka-world-main/src/render/lightfield.js
+          echo "Original Aobazaka source found"
 
-      - name: Inspect actual 3D source
+      - name: Optimize 3D shadow memory
         shell: bash
         run: |
+          set -e
+          cd extracted/aobazaka-world-main
+
           python - <<'PY'
-          import os
-          import re
+          from pathlib import Path
 
-          root = "extracted/aobazaka-world-main"
-          report = []
+          p = Path("src/render/lightfield.js")
+          s = p.read_text(encoding="utf-8")
 
-          def add(s=""):
-              report.append(str(s))
-
-          add("=== AOBAZAKA 3D SOURCE INSPECTION ===")
-
-          def show_file(path, limit=10000):
-              if not os.path.isfile(path):
-                  return
-              add("")
-              add("===== FILE: " + path + " =====")
-              with open(path, encoding="utf-8", errors="replace") as f:
-                  content = f.read(limit)
-              add(content)
-
-          show_file(root + "/index.html")
-          show_file(root + "/vite.config.js")
-          show_file(root + "/src/main.js")
-
-          add("")
-          add("=== SRC FILE TREE ===")
-
-          src = root + "/src"
-          source_files = []
-
-          for base, dirs, names in os.walk(src):
-              dirs.sort()
-              names.sort()
-              for name in names:
-                  path = os.path.join(base, name)
-                  if name.endswith((".js", ".mjs", ".ts")):
-                      source_files.append(path)
-                      add(os.path.relpath(path, root))
-
-          add("")
-          add("=== RENDERER AND TEXTURE SETTINGS ===")
-
-          patterns = [
-              "WebGLRenderer",
-              "setPixelRatio",
-              "setSize(",
-              "antialias",
-              "powerPreference",
-              "shadowMap",
-              "ShadowMap",
-              "TextureLoader",
-              "ImageBitmapLoader",
-              "GLTFLoader",
-              "KTX2Loader",
-              "RGBELoader",
-              "EXRLoader",
-              "CanvasTexture",
-              "DataTexture",
-              "WebGLRenderTarget",
-              "generateMipmaps",
-              "anisotropy",
-              "dispose()",
-              "requestAnimationFrame",
-              "setAnimationLoop"
-          ]
-
-          count = 0
-
-          for path in source_files:
-              try:
-                  with open(path, encoding="utf-8", errors="replace") as f:
-                      lines = f.readlines()
-              except Exception:
-                  continue
-
-              matches = []
-
-              for i, line in enumerate(lines):
-                  if any(p.lower() in line.lower() for p in patterns):
-                      matches.append(i)
-
-              if matches:
-                  add("")
-                  add("--- " + os.path.relpath(path, root) + " ---")
-
-                  printed = set()
-
-                  for i in matches:
-                      for j in range(max(0, i-2), min(len(lines), i+3)):
-                          if j not in printed:
-                              text = lines[j].rstrip()
-                              if len(text) > 350:
-                                  text = text[:350] + " ..."
-                              add(f"{j+1}: {text}")
-                              printed.add(j)
-
-                      count += 1
-                      if count >= 70:
-                          break
-
-              if count >= 70:
-                  break
-
-          add("")
-          add("=== IMAGE AND MODEL ASSETS ===")
-
-          extensions = (
-              ".png", ".jpg", ".jpeg", ".webp",
-              ".avif", ".ktx2", ".basis", ".glb",
-              ".gltf", ".bin", ".hdr", ".exr"
+          old_shadow = (
+              "const w=Math.min(limit,high?5632:4096),"
+              "h=Math.min(limit,high?3840:2688)"
           )
 
-          assets = []
+          new_shadow = (
+              "const w=Math.min(limit,2048),"
+              "h=Math.min(limit,1344)"
+          )
 
-          for base, dirs, names in os.walk(root):
-              dirs[:] = [
-                  d for d in dirs
-                  if d not in ("node_modules", ".git")
-              ]
-              for name in names:
-                  if name.lower().endswith(extensions):
-                      path = os.path.join(base, name)
-                      assets.append((os.path.getsize(path), path))
+          if old_shadow not in s:
+              raise SystemExit("ERROR: Shadow resolution source did not match")
 
-          for size, path in sorted(assets, reverse=True)[:60]:
-              add(f"{size / 1048576:.2f} MB | {os.path.relpath(path, root)}")
+          s = s.replace(old_shadow, new_shadow, 1)
 
-          add("")
-          add("TOTAL ASSET FILES: " + str(len(assets)))
-          add("")
-          add("=== END ===")
+          old_roof = (
+              "Math.min(4096,limit),Math.min(2048,limit)"
+          )
 
-          os.makedirs("diagnostic", exist_ok=True)
+          new_roof = (
+              "Math.min(2048,limit),Math.min(1024,limit)"
+          )
 
-          with open(
-              "diagnostic/RENDER_REPORT.txt",
-              "w",
-              encoding="utf-8"
-          ) as f:
-              f.write("\n".join(report))
+          if old_roof not in s:
+              raise SystemExit("ERROR: Roof resolution source did not match")
 
-          print("\n".join(report[:180]))
+          s = s.replace(old_roof, new_roof, 1)
+
+          p.write_text(s, encoding="utf-8")
+          print("Shadow map: 2048 x 1344")
+          print("Roof map: 2048 x 1024")
+          print("Original 3D geometry preserved")
           PY
 
-      - name: Upload render report
+      - name: Install web dependencies
+        working-directory: extracted/aobazaka-world-main
+        run: npm ci --no-audit --no-fund
+
+      - name: Install Capacitor
+        working-directory: extracted/aobazaka-world-main
+        run: |
+          npm install --no-audit --no-fund \
+            @capacitor/core@7 \
+            @capacitor/android@7 \
+            @capacitor/cli@7
+
+      - name: Configure offline Android application
+        working-directory: extracted/aobazaka-world-main
+        shell: bash
+        run: |
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.wzwz995.aobazaka",
+            "appName": "Aobazaka",
+            "webDir": "dist",
+            "bundledWebRuntime": false,
+            "server": {
+              "androidScheme": "https"
+            }
+          }
+          EOF
+
+      - name: Build original 3D web scene
+        working-directory: extracted/aobazaka-world-main
+        run: npm run build -- --base=./
+
+      - name: Create Android project
+        working-directory: extracted/aobazaka-world-main
+        run: |
+          npx cap add android
+          npx cap sync android
+
+      - name: Compile APK
+        working-directory: extracted/aobazaka-world-main
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Upload Aobazaka APK
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-3D-Render-Report
-          path: diagnostic/RENDER_REPORT.txt
+          name: Aobazaka-Android-APK
+          path: extracted/aobazaka-world-main/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
           retention-days: 30
