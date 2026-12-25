@@ -1,4 +1,4 @@
-name: Aobazaka Source Analysis
+name: Aobazaka Memory Investigation
 
 on:
   workflow_dispatch:
@@ -10,220 +10,195 @@ permissions:
   contents: read
 
 jobs:
-  diagnose:
+  investigate:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check and extract original ZIP
+      - name: Extract original ZIP
         shell: bash
         run: |
           set -e
-
-          ZIP="aobazaka-world-apk-build.zip"
-
-          if [ ! -f "$ZIP" ]; then
-            echo "ERROR: Original ZIP not found!"
-            exit 1
-          fi
-
-          echo "Original ZIP found:"
-          ls -lh "$ZIP"
-
-          unzip -t "$ZIP"
-
+          test -f aobazaka-world-apk-build.zip
           mkdir -p extracted
+          python -m zipfile -e aobazaka-world-apk-build.zip extracted
+          echo "ZIP extracted successfully"
 
-          python -m zipfile -e "$ZIP" extracted
-
-          echo "Extraction completed."
-
-      - name: Analyze source and create short report
+      - name: Investigate memory error
         shell: bash
         run: |
           python - <<'PY'
           import os
           import re
+          import json
 
           root = "extracted"
           report = []
 
-          report.append("=== AOBAZAKA SHORT DIAGNOSTIC REPORT ===")
-          report.append("")
+          def add(value=""):
+              report.append(str(value))
 
+          add("=== AOBAZAKA MEMORY INVESTIGATION ===")
+
+          html_files = []
           all_files = []
 
           for base, dirs, names in os.walk(root):
               dirs[:] = [
                   d for d in dirs
-                  if d not in ("node_modules", ".git", "__MACOSX")
+                  if d not in ("node_modules", ".git")
               ]
 
               for name in names:
                   path = os.path.join(base, name)
                   if os.path.isfile(path):
                       all_files.append(path)
+                      if name.lower() == "index.html":
+                          html_files.append(path)
 
-          report.append("TOTAL FILES: " + str(len(all_files)))
-          report.append("")
+          add("")
+          add("=== PACKAGE CONFIGURATION ===")
 
-          source_files = [
-              p for p in all_files
-              if p.lower().endswith(
-                  (".html", ".js", ".mjs", ".ts", ".json")
-              )
-          ]
+          for path in all_files:
+              if path.endswith("package.json"):
+                  try:
+                      with open(path, encoding="utf-8") as f:
+                          data = json.load(f)
+                      add(json.dumps(data, ensure_ascii=False, indent=2)[:6000])
+                  except Exception as e:
+                      add("Package read error: " + str(e))
 
-          report.append("=== SOURCE FILES ===")
+          add("")
+          add("=== IMPORTANT HTML FILES ===")
 
-          for path in source_files[:35]:
-              size = os.path.getsize(path)
-              report.append(
-                  f"{size / 1024:.1f} KB | {path}"
-              )
+          for path in html_files:
+              if "/docs/" in path or path.endswith("/index.html"):
+                  add(path + " | " + str(os.path.getsize(path)) + " bytes")
 
-          report.append("")
-          report.append("=== LARGE ASSETS ===")
+          target = None
 
-          large_files = sorted(
-              [
-                  (os.path.getsize(p), p)
-                  for p in all_files
-                  if os.path.getsize(p) >= 2 * 1024 * 1024
-              ],
-              reverse=True
-          )
+          for path in html_files:
+              if path.endswith("/docs/index.html"):
+                  target = path
+                  break
 
-          if not large_files:
-              report.append("No assets larger than 2 MB.")
-
-          for size, path in large_files[:25]:
-              report.append(
-                  f"{size / 1048576:.2f} MB | {path}"
-              )
-
-          report.append("")
-          report.append("=== MEMORY RELATED CODE ===")
-
-          keywords = [
-              "ArrayBuffer",
-              "Float32Array",
-              "Uint8Array",
-              "DataView",
-              "texImage2D",
-              "generateMipmap",
-              "WebGLRenderer",
-              "setPixelRatio",
-              "maxTextureSize",
-              "glTF",
-              "GLTFLoader"
-          ]
-
-          hits = 0
-
-          for path in source_files:
-              try:
-                  with open(
-                      path,
-                      "r",
-                      encoding="utf-8",
-                      errors="replace"
-                  ) as f:
-                      lines = f.readlines()
-              except Exception:
-                  continue
-
-              for number, line in enumerate(lines, 1):
-                  found = [
-                      key for key in keywords
-                      if key.lower() in line.lower()
-                  ]
-
-                  if not found:
-                      continue
-
-                  clean = line.strip()
-
-                  if len(clean) > 260:
-                      clean = clean[:260] + " ..."
-
-                  report.append(
-                      f"{path}:{number} [{','.join(found)}]"
-                  )
-                  report.append(clean)
-
-                  hits += 1
-
-                  if hits >= 35:
+          if target is None:
+              for path in html_files:
+                  if path.endswith("/index.html"):
+                      target = path
                       break
 
-              if hits >= 35:
-                  break
+          add("")
+          add("=== ERROR LOCATION INSPECTION ===")
 
-          if hits == 0:
-              report.append("No matching source code found.")
+          if target:
+              add("TARGET: " + target)
 
-          report.append("")
-          report.append("=== SOURCE LINE 4993 CHECK ===")
+              with open(target, encoding="utf-8", errors="replace") as f:
+                  content = f.read()
 
-          found_line = False
+              lines = content.splitlines()
 
-          for path in source_files:
-              try:
-                  with open(
-                      path,
-                      "r",
-                      encoding="utf-8",
-                      errors="replace"
-                  ) as f:
-                      lines = f.readlines()
-              except Exception:
-                  continue
+              add("Total lines: " + str(len(lines)))
+              add("File size: " + str(len(content)) + " characters")
 
               if len(lines) >= 4993:
-                  found_line = True
-                  report.append("FILE: " + path)
+                  line = lines[4992]
+                  add("Line 4993 length: " + str(len(line)))
+                  add("Line 4993 first 1200 characters:")
+                  add(line[:1200])
+                  add("Line 4993 last 1200 characters:")
+                  add(line[-1200:])
+              else:
+                  add("File has fewer than 4993 lines.")
 
-                  for i in range(4989, min(4997, len(lines))):
-                      line = lines[i].strip()
+              add("")
+              add("=== MEMORY ALLOCATION EXPRESSIONS ===")
 
-                      if len(line) > 260:
-                          line = line[:260] + " ..."
+              patterns = [
+                  r'new\s+ArrayBuffer\s*\([^)]{1,200}\)',
+                  r'new\s+(?:Uint8Array|Float32Array|Uint16Array|Uint32Array)\s*\([^)]{1,200}\)',
+                  r'ArrayBuffer\.alloc',
+                  r'\.arrayBuffer\s*\(',
+                  r'fetch\s*\(',
+                  r'createImageBitmap\s*\(',
+                  r'ImageBitmap',
+                  r'WebAssembly',
+                  r'GLTFLoader',
+                  r'new\s+THREE\.WebGLRenderer',
+                  r'setPixelRatio\s*\(',
+                  r'generateMipmaps'
+              ]
 
-                      report.append(
-                          f"LINE {i+1}: {line}"
-                      )
+              found = 0
 
-                  break
+              for pattern in patterns:
+                  matches = list(re.finditer(pattern, content, re.I))
+                  if matches:
+                      add("")
+                      add("PATTERN: " + pattern + " | matches: " + str(len(matches)))
 
-          if not found_line:
-              report.append(
-                  "No source file has 4993 separate lines. "
-                  "The browser error may refer to bundled or inline code."
+                      for match in matches[:3]:
+                          start = max(0, match.start() - 180)
+                          end = min(len(content), match.end() + 220)
+                          add(content[start:end].replace("\n", " ")[:450])
+                          found += 1
+
+                          if found >= 35:
+                              break
+
+                  if found >= 35:
+                      break
+
+              if found == 0:
+                  add("No matching allocation expressions found.")
+
+              add("")
+              add("=== RESOURCE REFERENCES ===")
+
+              refs = re.findall(
+                  r'''(?:src|href)\s*=\s*["']([^"']+)["']''',
+                  content,
+                  re.I
               )
 
-          report.append("")
-          report.append("=== END OF REPORT ===")
+              for ref in list(dict.fromkeys(refs))[:80]:
+                  add(ref)
+
+          else:
+              add("No index.html found.")
+
+          add("")
+          add("=== LARGEST FILES ===")
+
+          for size, path in sorted(
+              [(os.path.getsize(p), p) for p in all_files],
+              reverse=True
+          )[:35]:
+              add(f"{size / 1048576:.2f} MB | {path}")
+
+          add("")
+          add("=== END ===")
 
           os.makedirs("diagnostic", exist_ok=True)
 
           output = "\n".join(report)
 
           with open(
-              "diagnostic/SHORT_REPORT.txt",
+              "diagnostic/DETAIL_REPORT.txt",
               "w",
               encoding="utf-8"
           ) as f:
               f.write(output)
 
-          print(output)
+          print(output[:12000])
           PY
 
-      - name: Upload short diagnostic report
+      - name: Upload investigation report
         uses: actions/upload-artifact@v4
         with:
-          name: Aobazaka-Short-Report
-          path: diagnostic/SHORT_REPORT.txt
+          name: Aobazaka-Memory-Investigation
+          path: diagnostic/DETAIL_REPORT.txt
           retention-days: 30
